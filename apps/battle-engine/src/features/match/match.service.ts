@@ -147,8 +147,8 @@ const startMatch = (match: ActiveMatch): void => {
   match.endsAt = now + MATCH_DURATION_MINUTES * 60 * 1000;
 
   // Update DB
-  db.match.update({
-    where: { id: match.matchId },
+  db.match.updateMany({
+    where: { id: match.matchId, status: 'WAITING' },
     data: { status: 'RUNNING', startedAt: new Date(now) },
   }).catch((err) => console.error('Failed to update match status:', err));
 
@@ -159,7 +159,12 @@ const startMatch = (match: ActiveMatch): void => {
 
   // Start the timer
   match.timerId = setInterval(() => {
-    if (!match.endsAt) return;
+    if (match.status === 'finalizing') {
+      // Retry a failed transaction without changing the chosen outcome.
+      void endMatch(match.matchId, null);
+      return;
+    }
+    if (match.status !== 'running' || !match.endsAt) return;
 
     const remainingSeconds = Math.max(
       0,
@@ -172,7 +177,7 @@ const startMatch = (match: ActiveMatch): void => {
     });
 
     if (remainingSeconds <= 0) {
-      endMatch(match.matchId, null);
+      void endMatch(match.matchId, null);
     }
   }, 1000);
 };
@@ -217,7 +222,7 @@ export const markQuestionSolved = (
 
   // Check if this player solved all questions → early win
   if (player.solved.size === match.questionIds.length) {
-    endMatch(matchId, userId);
+    void endMatch(matchId, userId);
   }
 };
 
@@ -227,64 +232,83 @@ export const endMatch = async (
   winnerId: string | null,
 ): Promise<MatchEndPayload | null> => {
   const match = activeMatches.get(matchId);
-  if (!match || match.status === 'finished') return null;
+  if (!match || !['running', 'finalizing'].includes(match.status)) return null;
 
-  // Clean up timers
+  // Freeze the outcome before the first await so concurrent completion
+  // signals cannot change the winner, even when persistence needs a retry.
+  if (!match.finalization) {
+    if (!winnerId) {
+      const [p1, p2] = match.players;
+      if (p1.solved.size > p2.solved.size) winnerId = p1.userId;
+      else if (p2.solved.size > p1.solved.size) winnerId = p2.userId;
+    }
+    match.finalization = {
+      payload: {
+        matchId,
+        winnerId,
+        ratingChanges: calculateRatingChanges(match, winnerId),
+      },
+      endedAt: new Date(),
+      inProgress: false,
+    };
+    match.status = 'finalizing';
+  }
+
+  const finalization = match.finalization;
+  if (finalization.inProgress) return null;
+  finalization.inProgress = true;
+  const { payload, endedAt } = finalization;
+
+  let applied: boolean;
+  try {
+    applied = await db.$transaction(async (tx) => {
+      // Claim the match exactly once in the database. If another attempt
+      // already committed, do not increment either rating a second time.
+      const result = await tx.match.updateMany({
+        where: { id: matchId, status: { not: 'FINISHED' } },
+        data: { status: 'FINISHED', winnerId: payload.winnerId, endedAt },
+      });
+      if (result.count === 0) return false;
+
+      for (const player of match.players) {
+        const ratingChange = payload.ratingChanges[player.userId]!;
+        await tx.matchParticipant.update({
+          where: { matchId_userId: { matchId, userId: player.userId } },
+          data: { ratingChange },
+        });
+        await tx.user.update({
+          where: { id: player.userId },
+          data: { rating: { increment: ratingChange } },
+        });
+      }
+
+      return true;
+    });
+  } catch (err) {
+    // Leave the match in finalizing state; its timer will retry persistence.
+    // Neither submissions nor another winner can change the frozen result.
+    finalization.inProgress = false;
+    console.error('Failed to finalize match:', err);
+    return null;
+  }
+
+  // Only stop timers and notify clients after the transaction commits.
   if (match.timerId) clearInterval(match.timerId);
   if (match.countdownId) clearInterval(match.countdownId);
   match.timerId = null;
   match.countdownId = null;
   match.status = 'finished';
 
-  // Determine winner if not provided (timer ran out)
-  if (!winnerId) {
-    const [p1, p2] = match.players;
-    if (p1.solved.size > p2.solved.size) winnerId = p1.userId;
-    else if (p2.solved.size > p1.solved.size) winnerId = p2.userId;
-    // else null = draw
+  try {
+    if (applied) emitToMatch(matchId, 'match:ended', payload);
+    await Promise.all(match.players.map((p) => leaveMatchRoom(p.userId, matchId)));
+  } catch (err) {
+    console.error('Failed to clean up finished match:', err);
+  } finally {
+    activeMatches.delete(matchId);
   }
 
-  // Calculate rating changes (simple ELO)
-  const ratingChanges = calculateRatingChanges(match, winnerId);
-
-  // Update DB
-  const now = new Date();
-  await db.match.update({
-    where: { id: matchId },
-    data: { status: 'FINISHED', winnerId, endedAt: now },
-  });
-
-  // Update participant rating changes
-  await Promise.all(
-    match.players.map((p) =>
-      db.matchParticipant.update({
-        where: { matchId_userId: { matchId, userId: p.userId } },
-        data: { ratingChange: ratingChanges[p.userId] },
-      }),
-    ),
-  );
-
-  // Update user ratings
-  await Promise.all(
-    match.players.map((p) =>
-      db.user.update({
-        where: { id: p.userId },
-        data: { rating: { increment: ratingChanges[p.userId] ?? 0 } },
-      }),
-    ),
-  );
-
-  const payload: MatchEndPayload = { matchId, winnerId, ratingChanges };
-
-  emitToMatch(matchId, 'match:ended', payload);
-
-  // Leave rooms and clean up
-  await Promise.all(
-    match.players.map((p) => leaveMatchRoom(p.userId, matchId)),
-  );
-  activeMatches.delete(matchId);
-
-  return payload;
+  return applied ? payload : null;
 };
 
 // ─── Simple ELO Calculation ─────────────────────────────────────────
