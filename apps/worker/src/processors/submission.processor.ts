@@ -52,7 +52,12 @@ export const executeJavaScript = (code: string, testcases: TestCase[]): Executio
   const totalTests = testcases.length;
 
   if (totalTests === 0) {
-    return { status: 'passed', testsPassed: 0, totalTests: 0 };
+    return {
+      status: 'error',
+      testsPassed: 0,
+      totalTests: 0,
+      errorMessage: 'Question has no test cases',
+    };
   }
 
   const fnName = extractFunctionName(code);

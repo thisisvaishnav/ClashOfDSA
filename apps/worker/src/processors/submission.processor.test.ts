@@ -158,10 +158,11 @@ describe('executeJavaScript', () => {
     expect(result.errorMessage).toBeDefined();
   });
 
-  it('should return passed with 0 tests when testcases is empty', () => {
+  it('should return an error rather than passing unchecked code', () => {
     const code = 'function add(a, b) { return a + b; }';
     const result = executeJavaScript(code, []);
-    expect(result.status).toBe('passed');
+    expect(result.status).toBe('error');
+    expect(result.errorMessage).toBe('Question has no test cases');
     expect(result.testsPassed).toBe(0);
     expect(result.totalTests).toBe(0);
   });
