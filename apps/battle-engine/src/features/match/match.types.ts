@@ -20,7 +20,12 @@ export type ActiveMatch = {
   matchId: string;
   players: [MatchPlayer, MatchPlayer];
   questionIds: number[];
-  status: 'countdown' | 'running' | 'finished';
+  status: 'countdown' | 'running' | 'finalizing' | 'finished';
+  finalization?: {
+    payload: MatchEndPayload;
+    endedAt: Date;
+    inProgress: boolean;
+  };
   startedAt: number | null;
   endsAt: number | null;
   timerId: ReturnType<typeof setInterval> | null;
