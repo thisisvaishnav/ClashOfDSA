@@ -26,12 +26,13 @@ const matchIdParamSchema = z.object({
 });
 
 const submissionResultSchema = z.object({
+  submissionId: z.string().min(1, 'submissionId is required'),
   matchId: z.string().min(1, 'matchId is required'),
   userId: z.string().min(1, 'userId is required'),
   questionId: z.number().int().positive('questionId must be a positive integer'),
   testsPassed: z.number().int().nonnegative(),
-  totalTests: z.number().int().positive(),
-  status: z.enum(['pending', 'passed', 'failed', 'error']).optional(),
+  totalTests: z.number().int().nonnegative(),
+  status: z.enum(['passed', 'failed', 'error']),
 });
 
 export const handleCreateSubmission = async (req: Request, res: Response): Promise<void> => {

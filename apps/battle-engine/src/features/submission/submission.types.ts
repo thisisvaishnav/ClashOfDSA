@@ -8,12 +8,13 @@ export type CreateSubmissionInput = {
 };
 
 export type SubmissionResultInput = {
+  submissionId: string;
   matchId: string;
   userId: string;
   questionId: number;
   testsPassed: number;
   totalTests: number;
-  status?: SubmissionStatus;
+  status: Exclude<SubmissionStatus, 'pending'>;
 };
 
 export type SubmissionListItem = {
