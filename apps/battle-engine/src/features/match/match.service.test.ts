@@ -107,7 +107,7 @@ describe('match finalization', () => {
     await runningMatch();
     tx.user.update.mockRejectedValueOnce(new Error('database unavailable'));
 
-    markQuestionSolved('m1', 'p1', 42, 1, 1);
+    markQuestionSolved('m1', 'p1', 42, 1, 1, 'passed');
     await vi.advanceTimersByTimeAsync(0);
 
     expect(getActiveMatch('m1')?.status).toBe('finalizing');
@@ -116,7 +116,7 @@ describe('match finalization', () => {
     const firstClaim = tx.match.updateMany.mock.calls[0]?.[0];
 
     // Ignore a competing result while the first outcome awaits persistence.
-    markQuestionSolved('m1', 'p2', 42, 1, 1);
+    markQuestionSolved('m1', 'p2', 42, 1, 1, 'passed');
     await vi.advanceTimersByTimeAsync(1000);
 
     expect(db.$transaction).toHaveBeenCalledTimes(2);
@@ -137,6 +137,17 @@ describe('match finalization', () => {
     expect(tx.user.update).not.toHaveBeenCalled();
     expect(finishedEvents()).toHaveLength(0);
     expect(getActiveMatch('m1')).toBeUndefined();
+  });
+
+  it('does not award points to errored, empty, or unrelated submissions', async () => {
+    await runningMatch();
+
+    markQuestionSolved('m1', 'p1', 42, 0, 0, 'error');
+    markQuestionSolved('m1', 'p1', 42, 0, 0, 'passed');
+    markQuestionSolved('m1', 'p1', 999, 1, 1, 'passed');
+
+    expect(getActiveMatch('m1')?.players[0].solved.size).toBe(0);
+    expect(db.$transaction).not.toHaveBeenCalled();
   });
 
   it('guards the start-status write against overwriting a completed match', async () => {
