@@ -7,16 +7,6 @@ import type {
   SubmissionStatus,
 } from './submission.types';
 
-const resolveStatus = (
-  testsPassed: number,
-  totalTests: number,
-  status?: SubmissionStatus,
-): SubmissionStatus => {
-  if (status) return status;
-  if (totalTests <= 0) return 'error';
-  return testsPassed === totalTests ? 'passed' : 'failed';
-};
-
 export const createSubmission = async (
   userId: string,
   input: CreateSubmissionInput,
@@ -72,33 +62,28 @@ export const getMatchSubmissions = async (
 };
 
 export const applySubmissionResult = async (input: SubmissionResultInput) => {
-  const status = resolveStatus(input.testsPassed, input.totalTests, input.status);
-
-  const submission = await db.submission.findFirst({
-    where: {
-      userId: input.userId,
-      matchId: input.matchId,
-      questionId: input.questionId,
-      status: 'pending',
-    },
-    orderBy: { createdAt: 'desc' },
-    select: { id: true },
+  // The worker persists the terminal status before publishing its result.
+  // Look up that exact submission; selecting a pending row can update a
+  // different attempt when multiple submissions are processed concurrently.
+  const submission = await db.submission.findUnique({
+    where: { id: input.submissionId },
+    select: { id: true, userId: true, matchId: true, questionId: true, status: true },
   });
 
-  if (!submission) return null;
-
-  await db.submission.update({
-    where: { id: submission.id },
-    data: { status },
-  });
+  if (!submission ||
+      submission.userId !== input.userId ||
+      submission.matchId !== input.matchId ||
+      submission.questionId !== input.questionId ||
+      submission.status !== input.status) return null;
 
   markQuestionSolved(
-    input.matchId,
-    input.userId,
-    input.questionId,
+    submission.matchId,
+    submission.userId,
+    submission.questionId,
     input.testsPassed,
     input.totalTests,
+    input.status,
   );
 
-  return { submissionId: submission.id, status };
+  return { submissionId: submission.id, status: input.status };
 };

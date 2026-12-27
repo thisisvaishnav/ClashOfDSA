@@ -190,14 +190,16 @@ export const markQuestionSolved = (
   questionId: number,
   testsPassed: number,
   totalTests: number,
+  status: 'passed' | 'failed' | 'error',
 ): void => {
   const match = activeMatches.get(matchId);
   if (!match || match.status !== 'running') return;
 
   const player = match.players.find((p) => p.userId === userId);
-  if (!player) return;
+  if (!player || !match.questionIds.includes(questionId)) return;
 
-  const passed = testsPassed === totalTests;
+  const passed = status === 'passed' && totalTests > 0 && testsPassed === totalTests;
+  const resultStatus = passed ? 'passed' : status === 'failed' ? 'failed' : 'error';
 
   if (passed) {
     player.solved.add(questionId);
@@ -206,7 +208,7 @@ export const markQuestionSolved = (
   // Notify the player of their result
   emitToUser(userId, 'match:submission-result', {
     questionId,
-    status: passed ? 'passed' : 'failed',
+    status: resultStatus,
     testsPassed,
     totalTests,
   });
